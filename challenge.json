@@ -1,0 +1,130 @@
+{
+  "x402Version": 2,
+  "resource": {
+    "url": "https://example.org/assets",
+    "description": "Asset metadata",
+    "mimeType": "application/json"
+  },
+  "accepts": [
+    {
+      "scheme": "exact",
+      "network": "eip155:8453",
+      "asset": "0x1111111111111111111111111111111111111111",
+      "amount": "1000",
+      "payTo": "0x2222222222222222222222222222222222222222",
+      "maxTimeoutSeconds": 60,
+      "extra": {}
+    }
+  ],
+  "extensions": {
+    "bazaar": {
+      "info": {
+        "input": {
+          "type": "http",
+          "method": "GET",
+          "queryParams": {
+            "chain": "base",
+            "asset": "USDC",
+            "window": 24
+          }
+        },
+        "output": {
+          "type": "json",
+          "example": {
+            "assets": [
+              {
+                "symbol": "USDC",
+                "decimals": 6
+              }
+            ]
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "http"
+              },
+              "method": {
+                "type": "string",
+                "const": "GET"
+              },
+              "queryParams": {
+                "type": "object",
+                "properties": {
+                  "chain": {
+                    "type": "string"
+                  },
+                  "asset": {
+                    "type": "string"
+                  },
+                  "window": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "chain",
+                  "asset",
+                  "window"
+                ]
+              }
+            },
+            "required": [
+              "type",
+              "method",
+              "queryParams"
+            ]
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "json"
+              },
+              "example": {
+                "type": "object",
+                "properties": {
+                  "assets": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "symbol": {
+                          "type": "string"
+                        },
+                        "decimals": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "symbol",
+                        "decimals"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "assets"
+                ]
+              }
+            },
+            "required": [
+              "type",
+              "example"
+            ]
+          }
+        },
+        "required": [
+          "input",
+          "output"
+        ]
+      }
+    }
+  }
+}

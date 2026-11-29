@@ -1,0 +1,84 @@
+# Bazaar Diff
+
+Can an agent reading your x402 payment challenge see the same inputs and response fields as a developer reading your OpenAPI docs?
+
+Bazaar Diff compares one documented GET operation with the Bazaar extension in a saved x402 v2 challenge. It reports exactly where the two disagree. Run it on a response captured by your integration tests, before deploying a paid API. Python 3.10+ and the standard library are sufficient.
+
+## Try it
+
+```sh
+git clone https://github.com/shelbygrayman/bazaar-diff
+cd bazaar-diff
+python3 bazaar_diff.py openapi.json challenge.json --path /assets
+```
+
+The example returns `match`. Now simulate middleware accidentally dropping the requirement for the query parameter `window`.
+
+```sh
+python3 - <<'PY'
+import json
+from pathlib import Path
+challenge = json.loads(Path("challenge.json").read_text())
+schema = challenge["extensions"]["bazaar"]["schema"]
+schema["properties"]["input"]["properties"]["queryParams"]["required"].remove("window")
+Path("changed.json").write_text(json.dumps(challenge))
+PY
+python3 bazaar_diff.py openapi.json changed.json --path /assets
+```
+
+The second command exits 1 and identifies the field an agent could omit.
+
+```json
+{
+  "status": "drift",
+  "findings": [
+    {"code": "required_changed", "path": "/query/window", "expected": true, "actual": false}
+  ]
+}
+```
+
+## Use your own challenge
+
+Save your service’s OpenAPI JSON and either its decoded x402 challenge, its base64 header value, or one complete `PAYMENT-REQUIRED: …` header line. Supply the OpenAPI route with `--path`. If your deployment adds a prefix, use `--base-path /api/v1`. The tool checks the resource URL path. You select which service and environment the capture came from.
+
+```sh
+python3 bazaar_diff.py service-openapi.json payment-required.txt --path /quote
+```
+
+| Exit | Meaning | Output |
+| --- | --- | --- |
+| 0 | The checked fields match | JSON on stdout |
+| 1 | Discovery metadata differs | JSON findings on stdout |
+| 2 | Invalid input or unsupported contract | Diagnostic on stderr |
+
+## What gets compared
+
+- Literal GET paths in OpenAPI 3.0 and 3.1 JSON documents.
+- Operation and path-level query parameters, including operation overrides.
+- The declared query fields and the shape of the HTTP 200 `application/json` response. The latter is compared with the schema of `output.example` in Bazaar.
+- Explicit field names, required flags, single JSON types, nested objects and array items. Local JSON Pointer references resolve against their respective schema documents.
+- The declared HTTP method, input transport and JSON output format in the Bazaar example metadata.
+
+A match applies only to these structural checks. Price, recipient, payment validity, example values, enum values, value bounds, parameter serialization and additional-property policies are outside their scope. The tool works offline. Templated routes, header parameters, request bodies, recursive types, schema composition and external references fall outside this release’s supported profile.
+
+## Benchmark
+
+The corpus contains 40 generated route variants with six cases each. Every group has one matching contract and five mutations. The mutations remove the extension, remove a query field, change a required field to optional, change a nested output type, or add an undocumented output field. Labels come from the generator. A simple baseline flags a capture when its Bazaar extension is absent.
+
+| Check | Detected out of 200 changed | False positives out of 40 matching | Median time for 240 cases |
+| --- | ---: | ---: | ---: |
+| Extension presence | 40 | 0 | 3.40 ms |
+| Bazaar Diff | 200 | 0 | 16.47 ms |
+
+Linux, CPython 3.12.14, nine timed passes following one warmup. Timing includes header decoding, parsing and checks performed by each implementation. It excludes process startup, file I/O and fixture generation. These measurements describe a synthetic corpus derived from one contract shape. They establish regression coverage for those five mutations. [Raw timings](benchmark-results.json)
+
+```sh
+python3 -m unittest -v
+python3 benchmark.py
+```
+
+## Why this exists
+
+A Solana Pay integration reported that a payable route documented three required query parameters in OpenAPI while the payment challenge omitted its discovery schema. This project turns that failure pattern and several subtler variations into offline regression checks. The bundled asset endpoint is a synthetic example. [Solana Pay issue 428](https://github.com/solana-foundation/pay/issues/428) · [x402 Bazaar wire format](https://github.com/x402-foundation/x402/blob/main/specs/extensions/bazaar.md)
+
+MIT licensed.

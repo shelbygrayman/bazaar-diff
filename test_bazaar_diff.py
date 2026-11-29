@@ -1,0 +1,121 @@
+import base64
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from bazaar_diff import InputError, audit, load_capture
+
+ROOT = Path(__file__).resolve().parent
+
+
+def fixtures():
+    return tuple(json.loads((ROOT / name).read_text()) for name in ("openapi.json", "challenge.json"))
+
+
+class ContractTests(unittest.TestCase):
+    def setUp(self):
+        self.spec, self.capture = fixtures()
+        self.ext = self.capture["extensions"]["bazaar"]
+        self.top = self.ext["schema"]["properties"]
+        self.query = self.top["input"]["properties"]["queryParams"]
+        self.output = self.top["output"]["properties"]["example"]
+        self.item = self.spec["paths"]["/assets"]
+        self.params = self.item["get"]["parameters"]
+
+    def check(self):
+        return audit(self.spec, self.capture, "/assets")
+
+    def codes(self):
+        return [(r["code"], r["path"]) for r in self.check()]
+
+    def test_matching_fixture(self):
+        self.assertEqual(self.check(), [])
+
+    def test_missing_extension(self):
+        del self.capture["extensions"]
+        self.assertEqual(self.codes(), [("bazaar_missing", "/extensions/bazaar")])
+
+    def test_advertised_example_does_not_prove_schema(self):
+        del self.query["properties"]["asset"]
+        self.query["required"].remove("asset")
+        self.assertEqual(self.codes(), [("field_missing", "/query/asset")])
+
+    def test_changed_required(self):
+        self.query["required"].remove("window")
+        self.assertEqual(self.codes(), [("required_changed", "/query/window")])
+
+    def test_nested_array_member(self):
+        self.output["properties"]["assets"]["items"]["properties"]["decimals"]["type"] = "string"
+        self.assertEqual(self.codes(), [("type_changed", "/output/assets/items/decimals")])
+
+    def test_extra_field_and_pointer_escape(self):
+        self.query["properties"]["scope/a~b"] = {"type":"string"}
+        self.assertEqual(self.codes(), [("field_extra", "/query/scope~1a~0b")])
+
+    def test_missing_query_output(self):
+        del self.top["input"]["properties"]["queryParams"]
+        del self.top["output"]
+        self.assertEqual(self.codes(), [("query_schema_missing", "/query"), ("output_schema_missing", "/output")])
+
+    def test_wrong_method(self):
+        self.ext["info"]["input"]["method"] = "POST"
+        self.assertEqual(self.codes(), [("input_method", "/info/input/method")])
+
+    def test_inherit_and_override(self):
+        self.item["parameters"] = [dict(self.params[0], required=False), self.params.pop()]
+        self.assertEqual(self.check(), [])
+
+    def test_bazaar_local_reference(self):
+        root = self.ext["schema"]
+        root["$defs"] = {"asset/fields": self.output}
+        self.top["output"]["properties"]["example"] = {"$ref":"#/$defs/asset~1fields"}
+        self.assertEqual(self.check(), [])
+
+    def test_recursive_schema(self):
+        self.spec["components"]["schemas"]["Result"]["properties"]["more"] = {"$ref":"#/components/schemas/Result"}
+        with self.assertRaisesRegex(InputError, "recursive"):
+            self.check()
+
+    def test_unsupported_contracts(self):
+        for schema in ({"$ref":"https://example.org/s.json"}, {"oneOf":[]}, {"type":["string","null"]}):
+            with self.subTest(schema=schema), self.assertRaises(InputError):
+                self.params[0]["schema"] = schema
+                self.check()
+
+    def test_route_prefix(self):
+        self.capture["resource"]["url"] = "https://example.org/api/assets?limit=1"
+        with self.assertRaisesRegex(InputError, "route"):
+            self.check()
+        self.assertEqual(audit(self.spec, self.capture, "/assets", "/api"), [])
+
+    def test_invalid_required(self):
+        self.query["required"] = ["typo"]
+        with self.assertRaisesRegex(InputError, "no declared property"):
+            self.check()
+
+    def test_header_formats(self):
+        wire = base64.b64encode(json.dumps(self.capture).encode()).decode()
+        for form in (wire, f"Payment-Required: {wire}\r\n"):
+            self.assertEqual(load_capture(form), self.capture)
+        with self.assertRaises(InputError):
+            load_capture("Payment-Required: @@")
+
+    def test_cli_exit_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cap = Path(tmp) / "capture"
+            for value, code, status in [(self.capture, 0, "match"),
+                                        (dict(self.capture, extensions={}), 1, "drift"),
+                                        ({"x402Version": 1}, 2, "error")]:
+                cap.write_text(json.dumps(value))
+                result = subprocess.run([sys.executable, str(ROOT / "bazaar_diff.py"),
+                                         str(ROOT / "openapi.json"), str(cap), "--path", "/assets"],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, code)
+                self.assertEqual(json.loads(result.stdout or result.stderr)["status"], status)
+
+
+if __name__ == "__main__":
+    unittest.main()

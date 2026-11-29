@@ -1,0 +1,225 @@
+"""Compare a documented GET contract with a captured x402 v2 discovery contract."""
+import argparse
+import base64
+import binascii
+import json
+import re
+import sys
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+
+class InputError(ValueError):
+    """The contract cannot be compared within the supported profile."""
+
+
+def obj(value, where):
+    if not isinstance(value, dict):
+        raise InputError(f"{where}: expected an object")
+    return value
+
+
+def strings(value, where):
+    if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
+        raise InputError(f"{where}: expected a list of strings")
+    return value
+
+
+def resolve(value, root):
+    seen = set()
+    value = obj(value, "schema or reference")
+    while "$ref" in value:
+        ref = value["$ref"]
+        if not isinstance(ref, str) or not ref.startswith("#/") or ref in seen:
+            raise InputError(f"unsupported or circular reference: {ref}")
+        if set(value) != {"$ref"}:
+            raise InputError(f"reference with siblings: {ref}")
+        seen.add(ref)
+        value = root
+        for token in unquote(ref[2:]).split("/"):
+            key = token.replace("~1", "/").replace("~0", "~")
+            if not isinstance(value, dict) or key not in value:
+                raise InputError(f"unresolved reference: {ref}")
+            value = value[key]
+        value = obj(value, ref)
+    return value
+
+
+def parameters(item, operation, root):
+    merged = {}
+    for source in (item, operation):
+        entries = source.get("parameters", [])
+        if not isinstance(entries, list):
+            raise InputError("parameters must be an array")
+        local = set()
+        for entry in entries:
+            param = resolve(entry, root)
+            name, location = param.get("name"), param.get("in")
+            if not isinstance(name, str) or not isinstance(location, str):
+                raise InputError("invalid parameter identity")
+            key = (location, name)
+            if key in local:
+                raise InputError(f"duplicate parameter: {name}")
+            local.add(key)
+            if location != "query":
+                raise InputError(f"unsupported {location} parameter: {name}")
+            if type(param.get("required", False)) is not bool:
+                raise InputError(f"invalid required flag: {name}")
+            if "schema" not in param:
+                raise InputError(f"missing parameter schema: {name}")
+            merged[name] = param
+    return {"type": "object", "properties": {k: v["schema"] for k, v in merged.items()},
+            "required": [k for k, v in merged.items() if v.get("required")]}
+
+
+TYPES = {"string", "boolean", "integer", "number", "object", "array", "null"}
+COMPOSITION = {"allOf", "oneOf", "anyOf", "not", "if", "then", "else",
+               "patternProperties", "dependentSchemas", "prefixItems", "$dynamicRef"}
+
+
+def shape(schema, root, path, trail=()):
+    """Project explicit field names, required flags, array items and single types."""
+    schema = resolve(schema, root)
+    if id(schema) in trail or len(trail) >= 64:
+        raise InputError(f"{path}: recursive or excessively nested schema")
+    if COMPOSITION.intersection(schema) or schema.get("nullable"):
+        raise InputError(f"{path}: schema composition or nullable type is unsupported")
+    kind = schema.get("type")
+    if not isinstance(kind, str) or kind not in TYPES:
+        raise InputError(f"{path}: expected a single explicit JSON type")
+    result = {"type": kind}
+    trail = (*trail, id(schema))
+    if kind == "object":
+        props = obj(schema.get("properties", {}), path)
+        required = strings(schema.get("required", []), path)
+        if set(required) - props.keys():
+            raise InputError(f"{path}: required field has no declared property")
+        result["properties"] = {k: shape(v, root, f"{path}/{k}", trail) for k, v in props.items()}
+        result["required"] = set(required)
+    if kind == "array":
+        result["items"] = shape(schema.get("items"), root, path + "/items", trail)
+    return result
+
+
+def pointer(path, key):
+    return path + "/" + key.replace("~", "~0").replace("/", "~1")
+
+
+def compare(expected, actual, path, report):
+    if expected["type"] != actual["type"]:
+        report("type_changed", path, expected["type"], actual["type"])
+        return
+    if expected["type"] == "array":
+        compare(expected["items"], actual["items"], path + "/items", report)
+    if expected["type"] != "object":
+        return
+    for key in sorted(expected["properties"].keys() | actual["properties"].keys()):
+        field = pointer(path, key)
+        if key not in actual["properties"]:
+            report("field_missing", field, "declared", "absent")
+        elif key not in expected["properties"]:
+            report("field_extra", field, "absent", "declared")
+        else:
+            left, right = key in expected["required"], key in actual["required"]
+            if left != right:
+                report("required_changed", field, left, right)
+            compare(expected["properties"][key], actual["properties"][key], field, report)
+
+
+def audit(spec, capture, path, base_path=""):
+    if not re.fullmatch(r"3\.[01]\.\d+", str(obj(spec, "OpenAPI").get("openapi", ""))):
+        raise InputError("expected an OpenAPI 3.0 or 3.1 JSON document")
+    if not path.startswith("/") or any(c in path for c in "{}?#"):
+        raise InputError("select a literal OpenAPI path")
+    if base_path and (not base_path.startswith("/") or base_path.endswith("/")):
+        raise InputError("--base-path must start with / and have no trailing slash")
+    item = resolve(obj(spec.get("paths"), "paths").get(path), spec)
+    operation = obj(item.get("get"), "GET operation")
+    if "requestBody" in operation:
+        raise InputError("GET request bodies are unsupported")
+    query = shape(parameters(item, operation, spec), spec, "/query")
+    response = resolve(obj(operation.get("responses"), "responses").get("200"), spec)
+    media = obj(obj(response.get("content"), "response content").get("application/json"), "200 application/json")
+    output = shape(media.get("schema"), spec, "/output")
+
+    if obj(capture, "challenge").get("x402Version") != 2:
+        raise InputError("expected x402Version 2")
+    url = obj(capture.get("resource"), "resource").get("url")
+    if not isinstance(url, str):
+        raise InputError("missing resource URL")
+    target = urlsplit(url)
+    if target.scheme not in ("http", "https") or not target.hostname or target.path != base_path + path:
+        raise InputError(f"capture URL must match the selected route {base_path}{path}")
+    findings = []
+
+    def report(code, field, expected, actual):
+        findings.append(dict(code=code, path=field, expected=expected, actual=actual))
+
+    ext = obj(capture.get("extensions", {}), "extensions").get("bazaar")
+    if ext is None:
+        report("bazaar_missing", "/extensions/bazaar", "declared", "absent")
+        return findings
+    ext = obj(ext, "bazaar")
+    info = obj(ext.get("info", {}), "bazaar.info")
+    input_info = obj(info.get("input", {}), "bazaar.info.input")
+    for key, expected in (("type", "http"), ("method", "GET")):
+        if input_info.get(key) != expected:
+            report("input_" + key, "/info/input/" + key, expected, input_info.get(key))
+    if obj(info.get("output", {}), "info.output").get("type") != "json":
+        report("output_format", "/info/output/type", "json", info.get("output", {}).get("type"))
+    root = obj(ext.get("schema", {}), "bazaar.schema")
+
+    def properties(node):
+        node = resolve(node, root)
+        if COMPOSITION.intersection(node):
+            raise InputError("unsupported composition in Bazaar wrapper")
+        return obj(node.get("properties", {}), "Bazaar schema properties")
+
+    top = properties(root)
+    if "input" not in top:
+        report("input_schema_missing", "/input", "declared", "absent")
+    else:
+        actual = properties(top["input"]).get("queryParams")
+        if actual is None and query["properties"]:
+            report("query_schema_missing", "/query", "declared", "absent")
+        elif actual is not None:
+            compare(query, shape(actual, root, "/query"), "/query", report)
+    actual = properties(top.get("output", {})).get("example")
+    if actual is None:
+        report("output_schema_missing", "/output", "declared", "absent")
+    else:
+        compare(output, shape(actual, root, "/output"), "/output", report)
+    return findings
+
+
+def load_capture(text):
+    content = text.strip()
+    if content.startswith("{"):
+        return json.loads(content)
+    if content.lower().startswith("payment-required:"):
+        content = content.split(":", 1)[1].strip()
+    try:
+        return json.loads(base64.b64decode(content, validate=True).decode("utf-8"))
+    except (ValueError, binascii.Error) as exc:
+        raise InputError("expected challenge JSON or one base64 PAYMENT-REQUIRED header") from exc
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("openapi", type=Path)
+    parser.add_argument("challenge", type=Path)
+    parser.add_argument("--path", required=True, help="literal OpenAPI route")
+    parser.add_argument("--base-path", default="", help="deployed path prefix, e.g. /api/v1")
+    args = parser.parse_args()
+    try:
+        findings = audit(json.loads(args.openapi.read_text(encoding="utf-8")),
+                         load_capture(args.challenge.read_text(encoding="utf-8")), args.path, args.base_path)
+    except (ValueError, OSError, RecursionError) as exc:
+        print(json.dumps({"status": "error", "message": str(exc)}), file=sys.stderr)
+        return 2
+    print(json.dumps({"status": "drift" if findings else "match", "findings": findings}, indent=2))
+    return int(bool(findings))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

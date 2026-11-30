@@ -103,6 +103,50 @@ class ContractTests(unittest.TestCase):
         with self.assertRaises(InputError):
             load_capture("Payment-Required: @@")
 
+    def body_route(self):
+        operation = self.item.pop("get")
+        self.item["post"] = operation
+        operation["requestBody"] = {"$ref": "#/components/requestBodies/Quote"}
+        self.spec["components"]["requestBodies"] = {
+            "Quote": {"required": True, "content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/Result"}}}}
+        }
+        self.ext["info"]["input"].update(method="POST", bodyType="json")
+        advertised = self.top["input"]
+        advertised["properties"]["body"] = self.output
+        advertised["required"].append("body")
+        return advertised
+
+    def test_body_and_query_compared_together(self):
+        self.body_route()
+        self.assertEqual(audit(self.spec, self.capture, "/assets", method="POST"), [])
+        del self.query["properties"]["asset"]
+        self.query["required"].remove("asset")
+        self.top["input"]["properties"]["body"] = {"type": "integer"}
+        findings = audit(self.spec, self.capture, "/assets", method="POST")
+        self.assertEqual([f["path"] for f in findings], ["/body", "/query/asset"])
+
+    def test_optional_body_and_missing_entire_body_schema(self):
+        advertised = self.body_route()
+        self.spec["components"]["requestBodies"]["Quote"].pop("required")
+        findings = audit(self.spec, self.capture, "/assets", method="POST")
+        self.assertEqual(findings, [dict(code="required_changed", path="/body",
+                                        expected=False, actual=True)])
+        advertised["required"].remove("body")
+        self.assertEqual(audit(self.spec, self.capture, "/assets", method="POST"), [])
+        del advertised["properties"]["body"]
+        self.assertEqual(audit(self.spec, self.capture, "/assets", method="POST")[0]["code"],
+                         "body_schema_missing")
+
+    def test_advertised_body_format_and_unsupported_document(self):
+        self.body_route()
+        self.ext["info"]["input"]["bodyType"] = "text"
+        findings = audit(self.spec, self.capture, "/assets", method="POST")
+        self.assertEqual(findings[0]["path"], "/info/input/bodyType")
+        self.spec["components"]["requestBodies"]["Quote"]["content"] = {"text/plain": {}}
+        with self.assertRaisesRegex(InputError, "application/json"):
+            audit(self.spec, self.capture, "/assets", method="POST")
+
     def test_cli_exit_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
             cap = Path(tmp) / "capture"

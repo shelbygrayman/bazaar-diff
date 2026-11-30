@@ -61,6 +61,9 @@ def parameters(item, operation, root):
             if key in local:
                 raise InputError(f"duplicate parameter: {name}")
             local.add(key)
+            # The x402 payment proof is protocol metadata outside the API input schema.
+            if location == "header" and name.lower() == "payment-signature":
+                continue
             if location != "query":
                 raise InputError(f"unsupported {location} parameter: {name}")
             if type(param.get("required", False)) is not bool:

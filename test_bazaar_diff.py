@@ -68,6 +68,18 @@ class ContractTests(unittest.TestCase):
         self.item["parameters"] = [dict(self.params[0], required=False), self.params.pop()]
         self.assertEqual(self.check(), [])
 
+    def test_payment_proof_header_leaves_application_inputs_visible(self):
+        self.spec["components"]["parameters"] = {
+            "Payment": {"in": "header", "name": "Payment-Signature", "schema": {"type": "string"}}
+        }
+        self.item["parameters"] = [{"$ref": "#/components/parameters/Payment"}]
+        self.assertEqual(self.check(), [])
+        self.query["required"].remove("window")
+        self.assertEqual(self.codes(), [("required_changed", "/query/window")])
+        self.spec["components"]["parameters"]["Payment"]["name"] = "X-Account-ID"
+        with self.assertRaisesRegex(InputError, "unsupported header parameter"):
+            self.check()
+
     def test_bazaar_local_reference(self):
         root = self.ext["schema"]
         root["$defs"] = {"asset/fields": self.output}

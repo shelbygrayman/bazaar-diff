@@ -2,7 +2,7 @@
 
 Can an agent reading your x402 payment challenge see the same inputs and response fields as a developer reading your OpenAPI docs?
 
-Bazaar Diff compares one documented GET operation with the Bazaar extension in a saved x402 v2 challenge. It reports exactly where the two disagree. Run it on a response captured by your integration tests, before deploying a paid API. Python 3.10+ and the standard library are sufficient.
+Bazaar Diff compares one documented GET, POST, PUT or PATCH operation with the Bazaar extension in a saved x402 v2 challenge. It reports exactly where the two disagree. Run it on a response captured by your integration tests, before deploying a paid API. Python 3.10+ and the standard library are sufficient.
 
 ## Try it
 
@@ -51,15 +51,25 @@ python3 bazaar_diff.py service-openapi.json payment-required.txt --path /quote
 | 1 | Discovery metadata differs | JSON findings on stdout |
 | 2 | Invalid input or unsupported contract | Diagnostic on stderr |
 
+## Check a paid JSON endpoint
+
+Save the response's PAYMENT-REQUIRED header and the OpenAPI document for the same service. Select the method explicitly for a body route. GET remains the default.
+
+```sh
+python3 bazaar_diff.py service-openapi.json payment-required.txt --path /quote --method POST
+```
+
+A quote endpoint can advertise `amount` as a string even though its OpenAPI contract expects an integer. That prints `type_changed` at `/body/amount` and exits 1. The check also covers whether the body itself is mandatory, required fields within it, nested objects, arrays and query parameters. Body methods require an OpenAPI requestBody with an application/json schema. Only the JSON representation and the documented HTTP 200 JSON response are compared.
+
 ## What gets compared
 
-- Literal GET paths in OpenAPI 3.0 and 3.1 JSON documents.
+- Literal GET, POST, PUT and PATCH paths in OpenAPI 3.0 and 3.1 JSON documents.
 - Operation and path-level query parameters, including operation overrides.
 - The declared query fields and the shape of the HTTP 200 `application/json` response. The latter is compared with the schema of `output.example` in Bazaar.
 - Explicit field names, required flags, single JSON types, nested objects and array items. Local JSON Pointer references resolve against their respective schema documents.
 - The declared HTTP method, input transport and JSON output format in the Bazaar example metadata.
 
-A match applies only to these structural checks. Price, recipient, payment validity, example values, enum values, value bounds, parameter serialization and additional-property policies are outside their scope. The tool works offline. Templated routes, header parameters, request bodies, recursive types, schema composition and external references fall outside this release’s supported profile.
+A match applies only to these structural checks. Price, recipient, payment validity, example values, enum values, value bounds, parameter serialization and additional-property policies are outside their scope. The tool works offline. Templated routes, header parameters, non-JSON request bodies, recursive types, schema composition and external references fall outside this release’s supported profile.
 
 ## Benchmark
 
@@ -76,6 +86,27 @@ Linux, CPython 3.12.14, nine timed passes following one warmup. Timing includes 
 python3 -m unittest -v
 python3 benchmark.py
 ```
+
+## Official x402 SDK comparison
+
+The peer benchmark runs the published `@x402/extensions@2.32.0` TypeScript package to generate Bazaar declarations, enrich them with the HTTP method and validate each example. It runs this project's Python CLI on the corresponding base64 header and OpenAPI document. The envelope and contracts are synthetic. No network or wallet is used during the benchmark after installation.
+
+| Scenario | Cases | SDK rejected the example | Bazaar Diff reported contract drift |
+| --- | ---: | ---: | ---: |
+| Matching contract and valid example | 3 | 0 | 0 |
+| Only the OpenAPI contract differs | 9 | 0 | 9 |
+| Only the example violates its schema | 3 | 3 | 0 |
+| Both defects | 3 | 3 | 3 |
+
+Each scenario is run across POST, PUT and PATCH. The contract mutations cover a body field type, a required field and an array item in the response. The assertions verify the exact finding code and field path. Run both checks to cover both failure modes. These 18 cases measure correctness on one quote shape, not latency or live payment behavior.
+
+```sh
+cd peer
+npm ci --ignore-scripts
+npm run --silent benchmark
+```
+
+[Per-case results](peer/results.json) · [Official Bazaar SDK](https://github.com/x402-foundation/x402/tree/main/typescript/packages/extensions/src/bazaar)
 
 ## Why this exists
 

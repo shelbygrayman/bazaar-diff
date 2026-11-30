@@ -69,7 +69,7 @@ A quote endpoint can advertise `amount` as a string even though its OpenAPI cont
 - Explicit field names, required flags, single JSON types, nested objects and array items. Local JSON Pointer references resolve against their respective schema documents.
 - The declared HTTP method, input transport and JSON output format in the Bazaar example metadata.
 
-A match applies only to these structural checks. Price, recipient, payment validity, example values, enum values, value bounds, parameter serialization and additional-property policies are outside their scope. The tool works offline. Templated routes, header parameters, non-JSON request bodies, recursive types, schema composition and external references fall outside this release’s supported profile.
+A match applies only to these structural checks. Price, recipient, payment validity, example values, enum values, value bounds, parameter serialization and additional-property policies are outside their scope. The tool works offline. The x402 PAYMENT-SIGNATURE header is excluded from application input comparison. Templated routes, other header parameters, non-JSON request bodies, recursive types, schema composition and external references fall outside this release’s supported profile.
 
 ## Benchmark
 
@@ -86,6 +86,22 @@ Linux, CPython 3.12.14, nine timed passes following one warmup. Timing includes 
 python3 -m unittest -v
 python3 benchmark.py
 ```
+
+## Check an independently deployed route
+
+Nodely publishes an OpenAPI document and an unpaid POST example. These commands retrieve the public contract and capture the payment challenge for the scrape route. They send no payment credentials.
+
+```sh
+curl -fsS https://x402.api.nodely.io/openapi.json -o nodely-openapi.json
+curl -sS -o /dev/null -D nodely-headers.txt https://x402.api.nodely.io/v1/scrape \
+  -H 'Content-Type: application/json' -d '{"url":"https://example.org/"}'
+grep -i '^payment-required:' nodely-headers.txt > nodely-challenge.txt
+python3 bazaar_diff.py nodely-openapi.json nodely-challenge.txt --path /v1/scrape --method POST
+```
+
+On 30 November 2026 the endpoint returned HTTP 402. The challenge declared the response example as a generic object. The OpenAPI response declared five fields (`data`, `request_id`, `response_time`, `url` and `warnings`). The CLI reported those five as absent from the advertised schema. This describes discovery metadata from one capture. Results can change as the provider updates its service.
+
+[Nodely's discovery documentation](https://nodely.io/docs/x402/discovery/)
 
 ## Official x402 SDK comparison
 

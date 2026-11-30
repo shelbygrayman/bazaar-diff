@@ -1,0 +1,174 @@
+{
+  "sdk": "@x402/extensions@2.32.0",
+  "cases": 18,
+  "results": [
+    {
+      "method": "POST",
+      "case": "match",
+      "sdkRejected": false,
+      "findings": []
+    },
+    {
+      "method": "POST",
+      "case": "body_type",
+      "sdkRejected": false,
+      "findings": [
+        [
+          "type_changed",
+          "/body/amount"
+        ]
+      ]
+    },
+    {
+      "method": "POST",
+      "case": "body_required_field",
+      "sdkRejected": false,
+      "findings": [
+        [
+          "required_changed",
+          "/body/amount"
+        ]
+      ]
+    },
+    {
+      "method": "POST",
+      "case": "response_type",
+      "sdkRejected": false,
+      "findings": [
+        [
+          "type_changed",
+          "/output/fees/items"
+        ]
+      ]
+    },
+    {
+      "method": "POST",
+      "case": "bad_example",
+      "sdkRejected": true,
+      "findings": []
+    },
+    {
+      "method": "POST",
+      "case": "body_type_and_bad_example",
+      "sdkRejected": true,
+      "findings": [
+        [
+          "type_changed",
+          "/body/amount"
+        ]
+      ]
+    },
+    {
+      "method": "PUT",
+      "case": "match",
+      "sdkRejected": false,
+      "findings": []
+    },
+    {
+      "method": "PUT",
+      "case": "body_type",
+      "sdkRejected": false,
+      "findings": [
+        [
+          "type_changed",
+          "/body/amount"
+        ]
+      ]
+    },
+    {
+      "method": "PUT",
+      "case": "body_required_field",
+      "sdkRejected": false,
+      "findings": [
+        [
+          "required_changed",
+          "/body/amount"
+        ]
+      ]
+    },
+    {
+      "method": "PUT",
+      "case": "response_type",
+      "sdkRejected": false,
+      "findings": [
+        [
+          "type_changed",
+          "/output/fees/items"
+        ]
+      ]
+    },
+    {
+      "method": "PUT",
+      "case": "bad_example",
+      "sdkRejected": true,
+      "findings": []
+    },
+    {
+      "method": "PUT",
+      "case": "body_type_and_bad_example",
+      "sdkRejected": true,
+      "findings": [
+        [
+          "type_changed",
+          "/body/amount"
+        ]
+      ]
+    },
+    {
+      "method": "PATCH",
+      "case": "match",
+      "sdkRejected": false,
+      "findings": []
+    },
+    {
+      "method": "PATCH",
+      "case": "body_type",
+      "sdkRejected": false,
+      "findings": [
+        [
+          "type_changed",
+          "/body/amount"
+        ]
+      ]
+    },
+    {
+      "method": "PATCH",
+      "case": "body_required_field",
+      "sdkRejected": false,
+      "findings": [
+        [
+          "required_changed",
+          "/body/amount"
+        ]
+      ]
+    },
+    {
+      "method": "PATCH",
+      "case": "response_type",
+      "sdkRejected": false,
+      "findings": [
+        [
+          "type_changed",
+          "/output/fees/items"
+        ]
+      ]
+    },
+    {
+      "method": "PATCH",
+      "case": "bad_example",
+      "sdkRejected": true,
+      "findings": []
+    },
+    {
+      "method": "PATCH",
+      "case": "body_type_and_bad_example",
+      "sdkRejected": true,
+      "findings": [
+        [
+          "type_changed",
+          "/body/amount"
+        ]
+      ]
+    }
+  ]
+}

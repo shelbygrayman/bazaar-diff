@@ -1,4 +1,4 @@
-"""Compare a documented GET contract with a captured x402 v2 discovery contract."""
+"""Compare a documented HTTP contract with a captured x402 v2 discovery contract."""
 import argparse
 import base64
 import binascii
@@ -61,6 +61,9 @@ def parameters(item, operation, root):
             if key in local:
                 raise InputError(f"duplicate parameter: {name}")
             local.add(key)
+            # The x402 payment proof is protocol metadata outside the API input schema.
+            if location == "header" and name.lower() == "payment-signature":
+                continue
             if location != "query":
                 raise InputError(f"unsupported {location} parameter: {name}")
             if type(param.get("required", False)) is not bool:
@@ -126,7 +129,12 @@ def compare(expected, actual, path, report):
             compare(expected["properties"][key], actual["properties"][key], field, report)
 
 
-def audit(spec, capture, path, base_path=""):
+HTTP_METHODS = ("GET", "POST", "PUT", "PATCH")
+
+
+def audit(spec, capture, path, base_path="", *, method="GET"):
+    if method not in HTTP_METHODS:
+        raise InputError(f"unsupported HTTP method: {method}")
     if not re.fullmatch(r"3\.[01]\.\d+", str(obj(spec, "OpenAPI").get("openapi", ""))):
         raise InputError("expected an OpenAPI 3.0 or 3.1 JSON document")
     if not path.startswith("/") or any(c in path for c in "{}?#"):
@@ -134,8 +142,17 @@ def audit(spec, capture, path, base_path=""):
     if base_path and (not base_path.startswith("/") or base_path.endswith("/")):
         raise InputError("--base-path must start with / and have no trailing slash")
     item = resolve(obj(spec.get("paths"), "paths").get(path), spec)
-    operation = obj(item.get("get"), "GET operation")
-    if "requestBody" in operation:
+    operation = obj(item.get(method.lower()), f"{method} operation")
+    body = None
+    if method != "GET":
+        request = resolve(operation.get("requestBody"), spec)
+        content = obj(request.get("content"), "requestBody.content")
+        media = obj(content.get("application/json"), "requestBody application/json")
+        body = shape(media.get("schema"), spec, "/body")
+        body_required = request.get("required", False)
+        if type(body_required) is not bool:
+            raise InputError("requestBody.required must be a boolean")
+    elif "requestBody" in operation:
         raise InputError("GET request bodies are unsupported")
     query = shape(parameters(item, operation, spec), spec, "/query")
     response = resolve(obj(operation.get("responses"), "responses").get("200"), spec)
@@ -162,7 +179,10 @@ def audit(spec, capture, path, base_path=""):
     ext = obj(ext, "bazaar")
     info = obj(ext.get("info", {}), "bazaar.info")
     input_info = obj(info.get("input", {}), "bazaar.info.input")
-    for key, expected in (("type", "http"), ("method", "GET")):
+    expected_input = {"type": "http", "method": method}
+    if body is not None:
+        expected_input["bodyType"] = "json"
+    for key, expected in expected_input.items():
         if input_info.get(key) != expected:
             report("input_" + key, "/info/input/" + key, expected, input_info.get(key))
     if obj(info.get("output", {}), "info.output").get("type") != "json":
@@ -179,7 +199,18 @@ def audit(spec, capture, path, base_path=""):
     if "input" not in top:
         report("input_schema_missing", "/input", "declared", "absent")
     else:
-        actual = properties(top["input"]).get("queryParams")
+        input_schema = resolve(top["input"], root)
+        fields = properties(input_schema)
+        if body is not None:
+            if "body" not in fields:
+                report("body_schema_missing", "/body", "declared", "absent")
+            else:
+                required = strings(input_schema.get("required", []), "/input/required")
+                advertised_required = "body" in required
+                if body_required != advertised_required:
+                    report("required_changed", "/body", body_required, advertised_required)
+                compare(body, shape(fields["body"], root, "/body"), "/body", report)
+        actual = fields.get("queryParams")
         if actual is None and query["properties"]:
             report("query_schema_missing", "/query", "declared", "absent")
         elif actual is not None:
@@ -209,11 +240,13 @@ def main():
     parser.add_argument("openapi", type=Path)
     parser.add_argument("challenge", type=Path)
     parser.add_argument("--path", required=True, help="literal OpenAPI route")
+    parser.add_argument("--method", type=str.upper, choices=HTTP_METHODS, default="GET")
     parser.add_argument("--base-path", default="", help="deployed path prefix, e.g. /api/v1")
     args = parser.parse_args()
     try:
         findings = audit(json.loads(args.openapi.read_text(encoding="utf-8")),
-                         load_capture(args.challenge.read_text(encoding="utf-8")), args.path, args.base_path)
+                         load_capture(args.challenge.read_text(encoding="utf-8")), args.path, args.base_path,
+                         method=args.method)
     except (ValueError, OSError, RecursionError) as exc:
         print(json.dumps({"status": "error", "message": str(exc)}), file=sys.stderr)
         return 2

@@ -1,0 +1,7 @@
+{
+  "name": "bazaar-sdk-peer",
+  "private": true,
+  "type": "module",
+  "scripts": { "benchmark": "node benchmark.mjs" },
+  "dependencies": { "@x402/extensions": "2.32.0" }
+}

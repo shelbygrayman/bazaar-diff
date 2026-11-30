@@ -16,3 +16,13 @@ jobs:
       - run: python -m unittest -v
       - run: python benchmark.py
       - run: python bazaar_diff.py openapi.json challenge.json --path /assets
+
+  sdk-comparison:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: npm ci --ignore-scripts --prefix peer
+      - run: node peer/benchmark.mjs

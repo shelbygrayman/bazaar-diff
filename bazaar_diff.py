@@ -5,6 +5,7 @@ import binascii
 import json
 import re
 import sys
+from functools import partial
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -45,7 +46,7 @@ def resolve(value, root):
     return value
 
 
-def parameters(item, operation, root):
+def parameters(item, operation, root, skipped=None):
     merged = {}
     for source in (item, operation):
         entries = source.get("parameters", [])
@@ -64,15 +65,22 @@ def parameters(item, operation, root):
             # The x402 payment proof is protocol metadata outside the API input schema.
             if location == "header" and name.lower() == "payment-signature":
                 continue
-            if location != "query":
+            if location != "query" and not (location == "header" and skipped is not None):
                 raise InputError(f"unsupported {location} parameter: {name}")
             if type(param.get("required", False)) is not bool:
                 raise InputError(f"invalid required flag: {name}")
             if "schema" not in param:
                 raise InputError(f"missing parameter schema: {name}")
-            merged[name] = param
-    return {"type": "object", "properties": {k: v["schema"] for k, v in merged.items()},
-            "required": [k for k, v in merged.items() if v.get("required")]}
+            merged[key] = param
+    query = {}
+    for (location, name), param in merged.items():
+        if location == "header":
+            skipped.append(dict(path=pointer("/headers", name), side="openapi",
+                                reason="unsupported_header"))
+        else:
+            query[name] = param
+    return {"type": "object", "properties": {k: v["schema"] for k, v in query.items()},
+            "required": [k for k, v in query.items() if v.get("required")]}
 
 
 TYPES = {"string", "boolean", "integer", "number", "object", "array", "null"}
@@ -80,14 +88,27 @@ COMPOSITION = {"allOf", "oneOf", "anyOf", "not", "if", "then", "else",
                "patternProperties", "dependentSchemas", "prefixItems", "$dynamicRef"}
 
 
-def shape(schema, root, path, trail=()):
+class SkippedType:
+    """A schema whose value shape cannot be compared."""
+
+    def __init__(self, reason):
+        self.reason = reason
+
+
+def shape(schema, root, path, trail=(), *, allow_partial=False):
     """Project explicit field names, required flags, array items and single types."""
     schema = resolve(schema, root)
     if id(schema) in trail or len(trail) >= 64:
         raise InputError(f"{path}: recursive or excessively nested schema")
     if COMPOSITION.intersection(schema) or schema.get("nullable"):
         raise InputError(f"{path}: schema composition or nullable type is unsupported")
+    if allow_partial and "type" not in schema:
+        return SkippedType("missing_type")
     kind = schema.get("type")
+    if (allow_partial and isinstance(kind, list) and kind
+            and all(isinstance(t, str) and t in TYPES for t in kind)
+            and len(set(kind)) == len(kind)):
+        return SkippedType("type_array")
     if not isinstance(kind, str) or kind not in TYPES:
         raise InputError(f"{path}: expected a single explicit JSON type")
     result = {"type": kind}
@@ -103,10 +124,13 @@ def shape(schema, root, path, trail=()):
         required = strings(schema.get("required", []), path)
         if set(required) - props.keys():
             raise InputError(f"{path}: required field has no declared property")
-        result["properties"] = {k: shape(v, root, f"{path}/{k}", trail) for k, v in props.items()}
+        result["properties"] = {
+            key: shape(value, root, pointer(path, key), trail, allow_partial=allow_partial)
+            for key, value in props.items()
+        }
         result["required"] = set(required)
     if kind == "array":
-        result["items"] = shape(schema.get("items"), root, path + "/items", trail)
+        result["items"] = shape(schema.get("items"), root, path + "/items", trail, allow_partial=allow_partial)
     return result
 
 
@@ -114,14 +138,19 @@ def pointer(path, key):
     return path + "/" + key.replace("~", "~0").replace("/", "~1")
 
 
-def compare(expected, actual, path, report):
+def compare(expected, actual, path, report, skipped=None):
+    if isinstance(expected, SkippedType) or isinstance(actual, SkippedType):
+        for side, node in (("openapi", expected), ("bazaar", actual)):
+            if isinstance(node, SkippedType):
+                skipped.append(dict(path=path, side=side, reason=node.reason))
+        return
     if expected["type"] != actual["type"]:
         report("type_changed", path, expected["type"], actual["type"])
         return
     if expected.get("enum") != actual.get("enum"):
         report("enum_changed", path, expected.get("enum"), actual.get("enum"))
     if expected["type"] == "array":
-        compare(expected["items"], actual["items"], path + "/items", report)
+        compare(expected["items"], actual["items"], path + "/items", report, skipped)
     if expected["type"] != "object":
         return
     for key in sorted(expected["properties"].keys() | actual["properties"].keys()):
@@ -134,13 +163,15 @@ def compare(expected, actual, path, report):
             left, right = key in expected["required"], key in actual["required"]
             if left != right:
                 report("required_changed", field, left, right)
-            compare(expected["properties"][key], actual["properties"][key], field, report)
+            compare(expected["properties"][key], actual["properties"][key], field, report, skipped)
 
 
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH")
 
 
-def audit(spec, capture, path, base_path="", *, method="GET"):
+def audit(spec, capture, path, base_path="", *, method="GET", skipped=None):
+    """Supply a list for skipped paths to opt into partial comparison."""
+    project = partial(shape, allow_partial=skipped is not None)
     if method not in HTTP_METHODS:
         raise InputError(f"unsupported HTTP method: {method}")
     if not re.fullmatch(r"3\.[01]\.\d+", str(obj(spec, "OpenAPI").get("openapi", ""))):
@@ -156,16 +187,16 @@ def audit(spec, capture, path, base_path="", *, method="GET"):
         request = resolve(operation.get("requestBody"), spec)
         content = obj(request.get("content"), "requestBody.content")
         media = obj(content.get("application/json"), "requestBody application/json")
-        body = shape(media.get("schema"), spec, "/body")
+        body = project(media.get("schema"), spec, "/body")
         body_required = request.get("required", False)
         if type(body_required) is not bool:
             raise InputError("requestBody.required must be a boolean")
     elif "requestBody" in operation:
         raise InputError("GET request bodies are unsupported")
-    query = shape(parameters(item, operation, spec), spec, "/query")
+    query = project(parameters(item, operation, spec, skipped), spec, "/query")
     response = resolve(obj(operation.get("responses"), "responses").get("200"), spec)
     media = obj(obj(response.get("content"), "response content").get("application/json"), "200 application/json")
-    output = shape(media.get("schema"), spec, "/output")
+    output = project(media.get("schema"), spec, "/output")
 
     if obj(capture, "challenge").get("x402Version") != 2:
         raise InputError("expected x402Version 2")
@@ -217,17 +248,17 @@ def audit(spec, capture, path, base_path="", *, method="GET"):
                 advertised_required = "body" in required
                 if body_required != advertised_required:
                     report("required_changed", "/body", body_required, advertised_required)
-                compare(body, shape(fields["body"], root, "/body"), "/body", report)
+                compare(body, project(fields["body"], root, "/body"), "/body", report, skipped)
         actual = fields.get("queryParams")
         if actual is None and query["properties"]:
             report("query_schema_missing", "/query", "declared", "absent")
         elif actual is not None:
-            compare(query, shape(actual, root, "/query"), "/query", report)
+            compare(query, project(actual, root, "/query"), "/query", report, skipped)
     actual = properties(top.get("output", {})).get("example")
     if actual is None:
         report("output_schema_missing", "/output", "declared", "absent")
     else:
-        compare(output, shape(actual, root, "/output"), "/output", report)
+        compare(output, project(actual, root, "/output"), "/output", report, skipped)
     return findings
 
 
@@ -250,14 +281,20 @@ def main():
     parser.add_argument("--path", required=True, help="literal OpenAPI route")
     parser.add_argument("--method", type=str.upper, choices=HTTP_METHODS, default="GET")
     parser.add_argument("--base-path", default="", help="deployed path prefix, e.g. /api/v1")
+    parser.add_argument("--partial", action="store_true",
+                        help="report comparable fields and list unsupported types and header parameters")
     args = parser.parse_args()
+    skipped = [] if args.partial else None
     try:
         findings = audit(json.loads(args.openapi.read_text(encoding="utf-8")),
                          load_capture(args.challenge.read_text(encoding="utf-8")), args.path, args.base_path,
-                         method=args.method)
+                         method=args.method, skipped=skipped)
     except (ValueError, OSError, RecursionError) as exc:
         print(json.dumps({"status": "error", "message": str(exc)}), file=sys.stderr)
         return 2
+    if skipped:
+        print(json.dumps({"status": "partial", "findings": findings, "skipped": skipped}, indent=2))
+        return 3
     print(json.dumps({"status": "drift" if findings else "match", "findings": findings}, indent=2))
     return int(bool(findings))
 

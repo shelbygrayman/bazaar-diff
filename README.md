@@ -51,6 +51,33 @@ python3 bazaar_diff.py service-openapi.json payment-required.txt --path /quote
 | 1 | Discovery metadata differs | JSON findings on stdout |
 | 2 | Invalid input or unsupported contract | Diagnostic on stderr |
 
+## Keep findings from a partial comparison
+
+Use `--partial` when one field with an unsupported type would otherwise stop the check. A partial report exits **3**, including when the known differences list is empty. Existing scripts can keep their strict exit codes by omitting the flag. Fully comparable inputs produce the same output in both modes.
+
+```sh
+curl -fsS https://x402.api.nodely.io/openapi.json -o nodely-openapi.json
+curl -sS -D nodely-search-headers.txt -o /dev/null https://x402.api.nodely.io/v1/search \
+  -H 'Content-Type: application/json' -d '{"query":"x402"}'
+grep -i '^payment-required:' nodely-search-headers.txt > nodely-search.txt
+python3 bazaar_diff.py nodely-openapi.json nodely-search.txt --path /v1/search --method POST --partial
+```
+
+Read `findings` for established differences and `skipped` for the schema side, field path and reason. A field with no explicit type or an array of types can be skipped during value comparison. The tool still checks whether its parent declares and requires that field. Header parameters outside the application query schema are listed separately. Invalid type names, unresolved references, schema composition and route mismatches still exit 2.
+
+### Two-provider benchmark
+
+On 2 December 2026, four unpaid calls returned HTTP 402. For each route, both CLI versions received the same OpenAPI document and challenge. The SDK column records example validation using `@x402/extensions@2.32.0`. The CLI columns count differences between the documentation and discovery schema.
+
+| Route | Strict at `bc39bfb` | With `--partial` | SDK example |
+| --- | --- | --- | --- |
+| Nodely POST `/v1/search` | Stopped at `safesearch` | 9 differences, 2 skips | Passed |
+| Nodely POST `/v1/scrape` | 5 differences | Same 5 | Passed |
+| Nodely GET `/v1/prices/pairs` | 6 differences | Same 6 | Passed |
+| WeatherXM GET `/api/current` | 7 differences | Same 7 | Rejected latitude and longitude types |
+
+On search, OpenAPI listed six values for `/body/engines/items`. The challenge omitted that enum. The other eight findings were documented response fields absent from the discovery schema. The report also identified the untyped OpenAPI `/body/safesearch` and the unsupported `Accept` header. These findings describe one set of captures. The CLI ran offline after capture.
+
 ## Check a paid JSON endpoint
 
 Save the response's PAYMENT-REQUIRED header and the OpenAPI document for the same service. Select the method explicitly for a body route. GET remains the default.

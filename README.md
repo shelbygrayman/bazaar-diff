@@ -67,9 +67,10 @@ A quote endpoint can advertise `amount` as a string even though its OpenAPI cont
 - Operation and path-level query parameters, including operation overrides.
 - The declared query fields and the shape of the HTTP 200 `application/json` response. The latter is compared with the schema of `output.example` in Bazaar.
 - Explicit field names, required flags, single JSON types, nested objects and array items. Local JSON Pointer references resolve against their respective schema documents.
+- Allowed `enum` strings on fields with an explicit `type: string`, including array items. The check ignores member order and filters out members excluded by the string type.
 - The declared HTTP method, input transport and JSON output format in the Bazaar example metadata.
 
-A match applies only to these structural checks. Price, recipient, payment validity, example values, enum values, value bounds, parameter serialization and additional-property policies are outside their scope. The tool works offline. The x402 PAYMENT-SIGNATURE header is excluded from application input comparison. Templated routes, other header parameters, non-JSON request bodies, recursive types, schema composition and external references fall outside this release’s supported profile.
+A match applies only to these structural checks. Price, recipient, payment validity, example values, enums on other types, `const`, value bounds, parameter serialization and additional-property policies are outside their scope. The tool works offline. The x402 PAYMENT-SIGNATURE header is excluded from application input comparison. Templated routes, other header parameters, non-JSON request bodies, recursive types, schema composition and external references fall outside this release’s supported profile.
 
 ## Benchmark
 
@@ -86,6 +87,23 @@ Linux, CPython 3.12.14, nine timed passes following one warmup. Timing includes 
 python3 -m unittest -v
 python3 benchmark.py
 ```
+
+### String enum regression benchmark
+
+A paid API might document both `base` and `solana` for its `chain` parameter while its discovery schema advertises only `base`. Both schemas still say `string`. Bazaar Diff reports the difference and exits 1.
+
+```json
+{"code": "enum_changed", "path": "/query/chain", "expected": ["base", "solana"], "actual": ["base"]}
+```
+
+The finding uses `null` for an omitted enum and `[]` when an enum admits no strings. Other constraints can further restrict a field.
+
+The synthetic corpus applies 11 scenarios to a query parameter, a request body array item and a nested response field. Run `python3 test_string_enum.py` to print the counts or `python3 -m unittest` to verify each finding's code and path.
+
+| Version | Enum changes detected | Matching cases flagged |
+| --- | ---: | ---: |
+| Previous main (`73a60a4`) | 0 of 18 | 0 of 15 |
+| With string enum checks | 18 of 18 | 0 of 15 |
 
 ## Check an independently deployed route
 

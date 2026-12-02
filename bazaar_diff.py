@@ -91,6 +91,12 @@ def shape(schema, root, path, trail=()):
     if not isinstance(kind, str) or kind not in TYPES:
         raise InputError(f"{path}: expected a single explicit JSON type")
     result = {"type": kind}
+    if kind == "string" and "enum" in schema:
+        values = schema["enum"]
+        if not isinstance(values, list):
+            raise InputError(f"{path}: enum must be an array")
+        # Other JSON values cannot satisfy the explicit string type.
+        result["enum"] = sorted({value for value in values if isinstance(value, str)})
     trail = (*trail, id(schema))
     if kind == "object":
         props = obj(schema.get("properties", {}), path)
@@ -112,6 +118,8 @@ def compare(expected, actual, path, report):
     if expected["type"] != actual["type"]:
         report("type_changed", path, expected["type"], actual["type"])
         return
+    if expected.get("enum") != actual.get("enum"):
+        report("enum_changed", path, expected.get("enum"), actual.get("enum"))
     if expected["type"] == "array":
         compare(expected["items"], actual["items"], path + "/items", report)
     if expected["type"] != "object":

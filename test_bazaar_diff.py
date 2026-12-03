@@ -108,6 +108,39 @@ class ContractTests(unittest.TestCase):
         with self.assertRaisesRegex(InputError, "no declared property"):
             self.check()
 
+    def test_curl_dump_and_stdin(self):
+        wire = base64.b64encode(json.dumps(self.capture).encode()).decode()
+        for version in ("1.1", "2", "3"):
+            for ending in ("\n", "\r\n"):
+                lines = ["HTTP/1.1 200 Connection established", "",
+                         "HTTP/1.1 302 Found", "PAYMENT-REQUIRED: stale", "",
+                         "HTTP/1.1 103 Early Hints", "", f"HTTP/{version} 402",
+                         "X-Label: café", "pAyMeNt-ReQuIrEd: " + wire, "", ""]
+                dump = ending.join(lines)
+                with self.subTest(version=version, ending=ending):
+                    self.assertEqual(load_capture(dump), self.capture)
+                    run = subprocess.run([sys.executable, str(ROOT / "bazaar_diff.py"),
+                                          str(ROOT / "openapi.json"), "-", "--path", "/assets"],
+                                         input=dump.encode("latin-1"), capture_output=True)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(json.loads(run.stdout)["status"], "match")
+
+    def test_curl_dump_rejects_ambiguous_or_incomplete_responses(self):
+        wire = base64.b64encode(json.dumps(self.capture).encode()).decode()
+        field = "Payment-Required: " + wire
+        cases = [
+            f"HTTP/2 402\n{field}\n\nHTTP/2 200\nContent-Length: 0",
+            f"HTTP/2 302\n{field}\n\nHTTP/2 402",
+            f"HTTP/2 402\n{field}\n{field}",
+            f"HTTP/2 402\n{field}\n continuation",
+            f"HTTP/2 402\n{field}\n\nresponse body",
+            "HTTP/2 402\nPayment-Required: ",
+            "HTTP/2 402\nPayment-Required: {}",
+        ]
+        for index, dump in enumerate(cases):
+            with self.subTest(index=index), self.assertRaises(InputError):
+                load_capture(dump)
+
     def test_header_formats(self):
         wire = base64.b64encode(json.dumps(self.capture).encode()).decode()
         for form in (wire, f"Payment-Required: {wire}\r\n"):

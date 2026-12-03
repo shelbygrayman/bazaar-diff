@@ -262,11 +262,35 @@ def audit(spec, capture, path, base_path="", *, method="GET", skipped=None):
     return findings
 
 
+def challenge_header(dump):
+    """Read the challenge from the final response in a curl --dump-header stream."""
+    blocks = re.split(r"\n{2,}", dump.replace("\r\n", "\n").rstrip("\n"))
+    for block in blocks:
+        status, *headers = block.split("\n")
+        match = re.fullmatch(r"HTTP/(?:1\.[01]|[23](?:\.0)?) ([1-5][0-9]{2})(?:[ \t].*)?", status)
+        if not match:
+            raise InputError("expected a curl header dump without a response body")
+        values = []
+        for line in headers:
+            name, sep, value = line.partition(":")
+            if not sep or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name):
+                raise InputError("malformed or folded response header")
+            if name.lower() == "payment-required":
+                values.append(value.strip(" \t"))
+    if match[1] != "402":
+        raise InputError(f"expected a final HTTP 402 response, got {match[1]}")
+    if len(values) != 1 or not values[0]:
+        raise InputError("final HTTP 402 must contain one nonempty PAYMENT-REQUIRED header")
+    return values[0]
+
+
 def load_capture(text):
     content = text.strip()
     if content.startswith("{"):
         return json.loads(content)
-    if content.lower().startswith("payment-required:"):
+    if content.startswith("HTTP/"):
+        content = challenge_header(content)
+    elif content.lower().startswith("payment-required:"):
         content = content.split(":", 1)[1].strip()
     try:
         return json.loads(base64.b64decode(content, validate=True).decode("utf-8"))
@@ -277,7 +301,7 @@ def load_capture(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("openapi", type=Path)
-    parser.add_argument("challenge", type=Path)
+    parser.add_argument("challenge", type=Path, help="saved challenge or curl header dump; use - for stdin")
     parser.add_argument("--path", required=True, help="literal OpenAPI route")
     parser.add_argument("--method", type=str.upper, choices=HTTP_METHODS, default="GET")
     parser.add_argument("--base-path", default="", help="deployed path prefix, e.g. /api/v1")
@@ -286,8 +310,10 @@ def main():
     args = parser.parse_args()
     skipped = [] if args.partial else None
     try:
+        raw = sys.stdin.buffer.read() if args.challenge == Path("-") else args.challenge.read_bytes()
+        encoding = "latin-1" if raw.lstrip().startswith(b"HTTP/") else "utf-8"
         findings = audit(json.loads(args.openapi.read_text(encoding="utf-8")),
-                         load_capture(args.challenge.read_text(encoding="utf-8")), args.path, args.base_path,
+                         load_capture(raw.decode(encoding)), args.path, args.base_path,
                          method=args.method, skipped=skipped)
     except (ValueError, OSError, RecursionError) as exc:
         print(json.dumps({"status": "error", "message": str(exc)}), file=sys.stderr)

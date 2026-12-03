@@ -39,7 +39,7 @@ The second command exits 1 and identifies the field an agent could omit.
 
 ## Use your own challenge
 
-Save your service’s OpenAPI JSON and either its decoded x402 challenge, its base64 header value, or one complete `PAYMENT-REQUIRED: …` header line. Supply the OpenAPI route with `--path`. If your deployment adds a prefix, use `--base-path /api/v1`. The tool checks the resource URL path. You select which service and environment the capture came from.
+Save your service’s OpenAPI JSON and either its decoded x402 challenge, its base64 header value, one complete `PAYMENT-REQUIRED: …` header line, or a curl response header dump. Use `-` as the challenge argument to read stdin. Supply the OpenAPI route with `--path`. If your deployment adds a prefix, use `--base-path /api/v1`. The tool checks the resource URL path. You select which service and environment the capture came from.
 
 ```sh
 python3 bazaar_diff.py service-openapi.json payment-required.txt --path /quote
@@ -57,11 +57,12 @@ Use `--partial` when one field with an unsupported type would otherwise stop the
 
 ```sh
 curl -fsS https://x402.api.nodely.io/openapi.json -o nodely-openapi.json
-curl -sS -D nodely-search-headers.txt -o /dev/null https://x402.api.nodely.io/v1/search \
-  -H 'Content-Type: application/json' -d '{"query":"x402"}'
-grep -i '^payment-required:' nodely-search-headers.txt > nodely-search.txt
-python3 bazaar_diff.py nodely-openapi.json nodely-search.txt --path /v1/search --method POST --partial
+curl -sS -D - -o /dev/null https://x402.api.nodely.io/v1/search \
+  -H 'Content-Type: application/json' -d '{"query":"x402"}' |
+  python3 bazaar_diff.py nodely-openapi.json - --path /v1/search --method POST --partial
 ```
+
+For a replayable file, use `curl -D headers.txt -o /dev/null` and pass `headers.txt` in place of `-`. The last HTTP response must be a 402 with exactly one payment challenge header.
 
 Read `findings` for established differences and `skipped` for the schema side, field path and reason. A field with no explicit type or an array of types can be skipped during value comparison. The tool still checks whether its parent declares and requires that field. Header parameters outside the application query schema are listed separately. Invalid type names, unresolved references, schema composition and route mismatches still exit 2.
 
@@ -140,8 +141,7 @@ Nodely publishes an OpenAPI document and an unpaid POST example. These commands 
 curl -fsS https://x402.api.nodely.io/openapi.json -o nodely-openapi.json
 curl -sS -o /dev/null -D nodely-headers.txt https://x402.api.nodely.io/v1/scrape \
   -H 'Content-Type: application/json' -d '{"url":"https://example.org/"}'
-grep -i '^payment-required:' nodely-headers.txt > nodely-challenge.txt
-python3 bazaar_diff.py nodely-openapi.json nodely-challenge.txt --path /v1/scrape --method POST
+python3 bazaar_diff.py nodely-openapi.json nodely-headers.txt --path /v1/scrape --method POST
 ```
 
 On 30 November 2026 the endpoint returned HTTP 402. The challenge declared the response example as a generic object. The OpenAPI response declared five fields (`data`, `request_id`, `response_time`, `url` and `warnings`). The CLI reported those five as absent from the advertised schema. This describes discovery metadata from one capture. Results can change as the provider updates its service.
